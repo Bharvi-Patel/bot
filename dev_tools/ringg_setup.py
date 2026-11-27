@@ -109,7 +109,8 @@ def check_spec(spec: Any) -> dict[str, Any]:
         raise SetupError("call_config must be an object")
     domains = spec.get("whitelisted_domains", [RINGG_DOMAIN])
     if not isinstance(domains, list) or RINGG_DOMAIN not in domains or not all(_is_origin(d) for d in domains):
-        raise SetupError(f"whitelisted_domains must be https:// addresses and must keep {RINGG_DOMAIN}")
+        raise SetupError(f"whitelisted_domains must be https:// addresses (or http://localhost:<port> for testing) "
+                         f"and must keep {RINGG_DOMAIN}")
     vocab = spec.get("vocab", [])
     if (not isinstance(vocab, list) or not all(isinstance(w, str) and 0 < len(w.strip()) <= 60 for w in vocab)
             or sum(len(w.split()) for w in vocab) > MAX_VOCAB_WORDS):
@@ -127,8 +128,14 @@ def check_spec(spec: Any) -> dict[str, Any]:
     return spec
 
 
+_LOCAL = re.compile(r"http://(?:localhost|127\.0\.0\.1)(?::\d{2,5})?")
+
+
 def _is_origin(value: Any) -> bool:
-    return isinstance(value, str) and value.startswith("https://") and bool(_HOST.fullmatch(value[len("https://"):]))
+    """An https:// site, or http://localhost / http://127.0.0.1 with an optional port (Ringg accepts these for testing)."""
+    if not isinstance(value, str):
+        return False
+    return bool(_LOCAL.fullmatch(value)) or (value.startswith("https://") and bool(_HOST.fullmatch(value[len("https://"):])))
 
 
 def domains_from_stores(stores_dir: str | Path) -> list[str]:

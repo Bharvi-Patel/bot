@@ -207,6 +207,17 @@ def _is_a(p: dict[str, Any], words: list[str]) -> bool | None:
     return False
 
 
+def _tagged_as(p: dict[str, Any], words: list[str]) -> bool:
+    """A tag that is exactly the type ("mattress", "mattresses"). Some stores name products by model only ("ROYAL ULTRA
+    PLUSH 12\" HYBRID") and say the type only in a tag. Such a tag is too loose to list the product as that type (bases and
+    boards carry "mattress" too), but it does mean the store sells the type, so the model must not say it carries none."""
+    tags = p.get("tags") or ""
+    if not isinstance(tags, str) or not words:
+        return False
+    want = [_stem(w) for w in words]
+    return any([_stem(t) for t in re.findall(r"[a-z0-9]+", tag.lower())] == want for tag in tags.split(","))
+
+
 def _is_component(name: str) -> bool:
     return any(p.search(name or "") for p in COMPONENT_NAME_PATTERNS)
 
@@ -330,6 +341,8 @@ def search_products(args: dict[str, Any], client: ApiClient | None = None, ctx=N
                       if (keyword and not v["category_slug"] and not v["attribute"]) else [])
         not_the_type = [0]                                 # matched only in their description ("cushioned bench" for cushion)
         of_the_type = [0]
+        tagged_unnamed = [0]                               # tagged as the type, but the name does not say it (see _tagged_as)
+        type_word = (keyword.split()[0] if keyword and len(keyword.split()) == 1 else None)
         hide_parts = _hide_components_for(ctx) and v["category_slug"] != COMPONENT_CATEGORY
         wanted_brand = _squash(brand_name) if brand_name else None
         price_filtered = lo is not None or hi is not None
@@ -338,10 +351,14 @@ def search_products(args: dict[str, Any], client: ApiClient | None = None, ctx=N
             if hide_parts and _is_component(p.get("name") or ""):
                 return False
             if words and not _passes_keyword(p.get("name") or "", words):
+                if type_word and _tagged_as(p, [type_word]):
+                    tagged_unnamed[0] += 1
                 return False
             if type_words:
                 if _is_a(p, type_words) is False:
                     not_the_type[0] += 1
+                    if _tagged_as(p, type_words):
+                        tagged_unnamed[0] += 1
                     return False
                 of_the_type[0] += 1
             if wanted_brand and _squash(p.get("brand") or "") != wanted_brand:
@@ -467,7 +484,11 @@ def search_products(args: dict[str, Any], client: ApiClient | None = None, ctx=N
         if keyword and not v["category_slug"]:
             result["note"] += (" Before saying we have none, look up the type with list_categories and search its category_slug "
                                "(with the same price limit); a keyword only matches words in product names.")
-        if type_words and not_the_type[0]:
+        if keyword and not v["category_slug"] and len(keyword.split()) > 1:
+            result["note"] += (" Product names rarely hold needs or features (back pain, comfortable, for a small room): search again "
+                               "with keyword set to only the product type, one word such as mattress or sofa, or call recommend_products "
+                               "with the customer's words for the need. Do not say we have none before doing that.")
+        if type_words and not_the_type[0] and not tagged_unnamed[0]:
             result["not_this_type"] = not_the_type[0]
             result["note"] = (f"No product is a {keyword}: the {not_the_type[0]} products the search found only mention the word in "
                               f"their description (for example a cushioned bench). Tell the customer plainly that we don't seem to "
@@ -482,4 +503,10 @@ def search_products(args: dict[str, Any], client: ApiClient | None = None, ctx=N
                 result["note"] = ("Nothing matched at or under that price. Say so, then in the SAME reply list the products in "
                                   "cheapest_over_limit (name and real price) as the closest options; do not just ask whether the "
                                   "customer wants to see them. Never invent a new price limit.")
+    if tagged_unnamed[0]:
+        result["named_by_model_note"] = (
+            f"{tagged_unnamed[0]} more product(s) are tagged {keyword} but their names do not say it (this store names some products "
+            f"by model only). Do NOT tell the customer we don't carry {keyword}. Call recommend_products with the customer's own "
+            f"words (it searches the whole catalog by meaning and lists each product's category) and answer from its results; "
+            f"name an item as a {keyword} only if its name or category says so.")
     return result

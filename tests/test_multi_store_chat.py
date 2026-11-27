@@ -108,7 +108,9 @@ def test_without_a_config_folder_the_south_jackson_development_settings_apply(mo
     monkeypatch.delenv("BOT_STORE_CONFIG_DIR", raising=False)
     llm = RecordingLLM("Hello.")
     router.answer("hello there", llm, ctx=ChatContext(store_uuid="anything-1"))
-    assert llm.systems == [None]                       # the default prompt is used as it always was
+    from bot.follow_ups import FOLLOW_UP_RULE
+    from bot.guardrails import SYSTEM_PROMPT
+    assert llm.systems == [SYSTEM_PROMPT + FOLLOW_UP_RULE]   # the default prompt as it always was, plus the chat-only chips rule
 
 
 def test_contact_details_are_cached_per_store(monkeypatch):

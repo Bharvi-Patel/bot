@@ -275,3 +275,11 @@ def test_vocab_command_is_a_dry_run_without_yes(tmp_path):
     rc = main(["vocab", "dev_tools/ringg_agents/b3-dev.json", "agent-1234abcd"], env={},
               out=out.append, send=lambda *a: sent.append(a) or (200, b"{}"))
     assert rc == 0 and sent == [] and any("Dry run" in l for l in out)
+
+
+
+def test_localhost_is_accepted_for_testing_but_other_plain_http_is_not():
+    from dev_tools.ringg_setup import _is_origin
+    assert _is_origin("http://localhost:8000") and _is_origin("http://127.0.0.1:5173") and _is_origin("http://localhost")
+    assert _is_origin("https://southjacksonfurniture.com")
+    assert not _is_origin("http://southjacksonfurniture.com") and not _is_origin("http://localhost:8000/path")

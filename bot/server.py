@@ -123,6 +123,7 @@ class ChatResponse(BaseModel):
     blocked: str | None = None
     products: list[ProductCard] = Field(default_factory=list)
     display: str | None = None
+    follow_ups: list[str] = Field(default_factory=list)   # suggested next questions for the widget's chips
 
 
 @dataclass(frozen=True)
@@ -365,7 +366,7 @@ def create_app(answer_fn: Callable[..., dict] | None = None, llm_factory: Callab
         request.state.blocked = out.get("blocked")
         request.state.tools = out.get("tools_used")
         return ChatResponse(reply=out["reply"], blocked=out.get("blocked"), products=out.get("products") or [],
-                            display=out.get("display"))
+                            display=out.get("display"), follow_ups=out.get("follow_ups") or [])
 
     def _emit_event(request: Request, ctx: ChatContext, outcome: str, blocked_reason: Any, started: float, tool_events: list) -> None:
         try:

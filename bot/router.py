@@ -16,8 +16,9 @@ from typing import Callable
 
 from bot import events, tracing
 from bot.context import ChatContext
+from bot.follow_ups import FOLLOW_UP_RULE, split_follow_ups
 from bot.gates import ORDER_CHANGE_REPLY, is_extraction_attempt, is_order_change_request
-from bot.guardrails import CONTACT_UNTRUSTED_TOOLS, FALLBACK, MAX_TOOL_CALLS_PER_TURN, SYSTEM_PROMPT, run_tool, store_contact_text
+from bot.guardrails import CONTACT_UNTRUSTED_TOOLS, FALLBACK, MAX_TOOL_CALLS_PER_TURN, run_tool, store_contact_text
 from bot.nudges import (BRAND_ONLY_NOTE, CHEAPEST_NUDGE, POLICY_NUDGE, add_no_info_prefix, declined_without_policy_search,
                         declined_without_product_search, ground_brand_search_ex, holiday_hours_reply, is_bare_contact_reply,
                         needs_fresh_price_search, required_tool_nudge, superlative_search_lacks_keyword)
@@ -111,7 +112,7 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
         return {"reply": UNAVAILABLE_REPLY, "tools_used": [], "blocked": "store_not_configured"}
     store_uuid = getattr(ctx, "store_uuid", None)
     prompt = render_system_prompt(cfg)
-    system = None if prompt == SYSTEM_PROMPT else prompt   # only a store whose prompt differs sends its own
+    system = prompt + FOLLOW_UP_RULE                    # chat only: the voice prompt is built from render_system_prompt
 
     question = (user_message or "").strip()[:MAX_USER_CHARS]
     if not question:
@@ -133,6 +134,7 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
     tools_used: list[str] = []
     reply: str | None = None
     reason: str | None = None
+    follow_ups: list[str] = []
     search_calls: list[dict] = []                       # arguments of the product searches that really ran
     seen_calls: dict[str, dict] = {}                    # identical repeat calls in one turn are answered from here and cost nothing
     # When the model answers without a tool call, these are tried in order and the first that applies sends it back once
@@ -163,9 +165,10 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
             reason = "llm_error"
             break
         if not turn.tool_calls:
-            nudge = _first_nudge(nudges, nudges_used, turn.text)
+            text, follow_ups = split_follow_ups(turn.text, user_said)   # the chips line is never reply text
+            nudge = _first_nudge(nudges, nudges_used, text)
             if nudge is None:
-                reply = turn.text
+                reply = text
                 break
             name, review_reason, instruction = nudge
             nudges_used.add(name)
@@ -207,7 +210,7 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
         try:
             last = tracing.generate(llm, messages, system, tools=tool_decls)
             if not last.tool_calls and (last.text or "").strip():
-                reply = last.text
+                reply, follow_ups = split_follow_ups(last.text, user_said)
         except Exception:
             log.exception("final answer call failed")
     blocked_reply = None                                               # the reply the safety check threw away, kept for the eval log
@@ -263,7 +266,8 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
     except Exception:                                   # a card problem must never cost the customer the answer
         log.exception("product cards failed")
         products, display = [], None
-    return {"reply": reply, "tools_used": tools_used, "blocked": None, "products": products, "display": display}
+    return {"reply": reply, "tools_used": tools_used, "blocked": None, "products": products, "display": display,
+            "follow_ups": follow_ups}
 
 
 def _product_details(slug: str, ctx) -> dict:
