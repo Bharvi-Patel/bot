@@ -1,5 +1,6 @@
 psycopg[binary]>=3.1
-sentence-transformers>=3.0
+sentence-transformers>=3.0,<6        # 6.x needs transformers 5, which breaks Nomic's model code
+transformers>=4.41,<5                  # 5.x removed get_extended_attention_mask, which nomic-embed-text-v1.5 calls
 einops
 python-dotenv>=1.0
 tzdata>=2024.1

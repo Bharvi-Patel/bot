@@ -10,6 +10,8 @@ MODEL = "nomic-ai/nomic-embed-text-v1.5"
 
 @lru_cache(maxsize=1)
 def _model():
+    import os
+    os.environ.setdefault("USE_TF", "0")        # PyTorch only: transformers 4.x otherwise imports TensorFlow and fails on Keras 3
     from sentence_transformers import SentenceTransformer   # loaded once per process (~0.5 GB, a few seconds)
     return SentenceTransformer(MODEL, trust_remote_code=True)
 
