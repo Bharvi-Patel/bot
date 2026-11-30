@@ -20,7 +20,7 @@ def test_the_prompt_has_the_store_rules_but_no_order_tool(channel):
 
 
 def test_the_cancel_and_change_refusal_is_kept():
-    assert "You cannot cancel, change or refund orders" in ringg_prompt(SOUTH_JACKSON)
+    assert "You cannot cancel, change, return, exchange or refund orders" in ringg_prompt(SOUTH_JACKSON)
 
 
 def test_voice_adds_speaking_rules_and_text_does_not():

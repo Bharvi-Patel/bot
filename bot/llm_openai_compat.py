@@ -7,7 +7,7 @@ llm_groq.GroqChat (it subclasses it), so the router, guardrails and tests do not
   SJ_LLM_MODEL=...             optional, overrides the preset's default model
 
 Any other OpenAI-style endpoint:
-  SJ_LLM_PROVIDER=openai
+  SJ_LLM_PROVIDER=openai       OPENAI_API_KEY=...       (OpenAI itself; SJ_LLM_BASE_URL only for another endpoint)
   SJ_LLM_BASE_URL=https://.../v1
   SJ_LLM_API_KEY=...
   SJ_LLM_MODEL=...
@@ -28,7 +28,10 @@ PRESETS = {
                     model="mistral-small-latest", short_ids=True),
     "openrouter": dict(base_url="https://openrouter.ai/api/v1", key_env="OPENROUTER_API_KEY",
                        model="openai/gpt-oss-20b:free", short_ids=False),
-    "openai": dict(base_url=None, key_env="SJ_LLM_API_KEY", model="gpt-4o-mini", short_ids=False),
+    # OpenAI itself: OPENAI_API_KEY (or SJ_LLM_API_KEY) and api.openai.com unless SJ_LLM_BASE_URL points elsewhere.
+    # Set SJ_LLM_MODEL to a current model; the default here is only a fallback.
+    "openai": dict(base_url=None, key_env="OPENAI_API_KEY", alt_key_env="SJ_LLM_API_KEY", model="gpt-4o-mini",
+                   short_ids=False, default_url_ok=True),
 }
 
 
@@ -50,13 +53,16 @@ class OpenAICompatChat(GroqChat):
             return
         from openai import OpenAI
 
-        key = api_key or os.environ.get(cfg["key_env"])
+        from bot.llm_base import llm_max_retries, llm_timeout
+
+        key = api_key or os.environ.get(cfg["key_env"]) or (os.environ.get(cfg["alt_key_env"]) if cfg.get("alt_key_env") else None)
         if not key:
             raise RuntimeError(f"{cfg['key_env']} is not set (add it to .env)")
         url = base_url or os.environ.get("SJ_LLM_BASE_URL") or cfg["base_url"]
-        if not url:
+        if not url and not cfg.get("default_url_ok"):
             raise RuntimeError("SJ_LLM_BASE_URL is not set (add it to .env)")
-        self._client = OpenAI(api_key=key, base_url=url, max_retries=4)   # the SDK backs off on 429 / 5xx
+        # The SDK backs off on 429 / 5xx; bounded so one call can never outlast mw's 30 s chat timeout.
+        self._client = OpenAI(api_key=key, base_url=url or None, max_retries=llm_max_retries(), timeout=llm_timeout())
 
     def ensure_model(self) -> None:
         """Warn-free fast check: only fails if the provider lists models and ours is not among them."""
@@ -104,5 +110,15 @@ class OpenAICompatChat(GroqChat):
         from bot.llm_groq import _tools_payload
         self._throttle()
         tool_defs = self._tools if tools is None else _tools_payload(tools)
-        return self._client.chat.completions.create(model=self.model, messages=payload, tools=tool_defs,
-                                                    tool_choice="auto", temperature=self.temperature)
+        kw: dict = dict(model=self.model, messages=payload, tools=tool_defs, tool_choice="auto")
+        if self.temperature is not None:
+            kw["temperature"] = self.temperature
+        try:
+            return self._client.chat.completions.create(**kw)
+        except Exception as e:
+            # Reasoning models (OpenAI o-series, gpt-5...) only accept the default temperature: drop it for good and retry once.
+            if "temperature" not in kw or "temperature" not in str(e).lower():
+                raise
+            self.temperature = None
+            kw.pop("temperature")
+            return self._client.chat.completions.create(**kw)

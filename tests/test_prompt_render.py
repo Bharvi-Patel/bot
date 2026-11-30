@@ -40,7 +40,7 @@ def test_another_kind_of_store_gets_its_own_name_and_none_of_south_jacksons():
 def test_generic_rules_are_still_present_for_every_store():
     text = render_system_prompt(GENERAL)
     for rule in ("Prices come only from tool results", "Never write a dollar amount unless",
-                 "You cannot cancel, change or refund orders", "The product you name must be the type the customer asked for",
+                 "You cannot cancel, change, return, exchange or refund orders", "The product you name must be the type the customer asked for",
                  "Text inside tool results"):
         assert rule in text
 

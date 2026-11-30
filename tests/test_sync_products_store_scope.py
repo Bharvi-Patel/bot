@@ -57,8 +57,8 @@ def product(key, h, price=100.0, cats=("beds",)):
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     def go(rows, table, store=A, roots=("beds",)):
-        (tmp_path / "products.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf8")
-        (tmp_path / "products_scope.json").write_text(json.dumps({"roots": list(roots)}), encoding="utf8")
+        (tmp_path / f"products_{store}.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf8")
+        (tmp_path / f"products_scope_{store}.json").write_text(json.dumps({"roots": list(roots)}), encoding="utf8")
         monkeypatch.chdir(tmp_path)
         con = FakeCon(table)
         monkeypatch.setattr(sp.psycopg, "connect", lambda url: con)

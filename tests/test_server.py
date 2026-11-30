@@ -40,7 +40,7 @@ def client(spy=None, key=KEY, limits=None):
 def test_chat_passes_the_trusted_context_and_returns_only_reply_and_blocked():
     c, spy = client()
     r = c.post("/chat", json={"message": "hello", "history": [{"role": "user", "text": "a"}]}, headers={**GOOD, "X-Customer-Uuid": "cust-9"})
-    assert r.status_code == 200 and r.json() == {"reply": "hi", "blocked": None, "products": [], "display": None}      # tools_used is not exposed
+    assert r.status_code == 200 and r.json() == {"reply": "hi", "blocked": None, "products": [], "display": None, "follow_ups": [], "sources": []}      # tools_used is not exposed
     message, llm, history, ctx = spy.calls[0]
     assert (message, llm, history) == ("hello", "LLM", [{"role": "user", "text": "a"}])
     assert (ctx.store_uuid, ctx.client_id, ctx.customer_uuid) == ("store-a", "203.0.113.7", "cust-9")
@@ -460,3 +460,20 @@ def test_per_store_service_keys_isolate_stores_and_reject_cross_store_keys():
     assert c.post("/chat", json={"message": "hi"}, headers={**GOOD, "X-Bot-Key": "key-a", "Store-UUID": "store-c"}).status_code == 401
     assert len(spy.calls) == 2
 
+
+
+def test_ready_reports_states_and_503_when_the_model_cannot_be_built(monkeypatch):
+    from fastapi.testclient import TestClient
+    from bot import server as srv
+    from bot.tools import search_policies as sp
+    monkeypatch.setitem(sp.WARM_UP, "status", "ready")
+
+    def bad_factory():
+        raise SystemExit("Model 'nope' is not available")
+    bad = TestClient(srv.create_app(llm_factory=bad_factory, service_key="k", preload=False))
+    r = bad.get("/ready")
+    assert r.status_code == 503 and r.json() == {"ok": False, "policy_search": "ready", "model": "failed"}
+    good = TestClient(srv.create_app(llm_factory=lambda: object(), service_key="k", preload=False))
+    assert good.get("/ready").json() == {"ok": True, "policy_search": "ready", "model": "ready"}
+    monkeypatch.setitem(sp.WARM_UP, "status", "failed")
+    assert good.get("/ready").status_code == 503

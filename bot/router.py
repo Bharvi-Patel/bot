@@ -16,12 +16,15 @@ from typing import Callable
 
 from bot import events, tracing
 from bot.context import ChatContext
-from bot.gates import ORDER_CHANGE_REPLY, is_extraction_attempt, is_order_change_request
+from bot.gates import is_extraction_attempt
 from bot.guardrails import CONTACT_UNTRUSTED_TOOLS, FALLBACK, MAX_TOOL_CALLS_PER_TURN, SYSTEM_PROMPT, run_tool, store_contact_text
 from bot.nudges import (BRAND_ONLY_NOTE, CHEAPEST_NUDGE, POLICY_NUDGE, add_no_info_prefix, declined_without_policy_search,
                         declined_without_product_search, ground_brand_search_ex, holiday_hours_reply, is_bare_contact_reply,
                         needs_fresh_price_search, required_tool_nudge, superlative_search_lacks_keyword)
 from bot.product_cards import add_store_descriptions, cards_for_reply, split_reply_for_cards, tidy_reply_for_cards
+from bot.follow_ups import FOLLOW_UP_RULE, split_follow_ups
+from bot.sources import SOURCE_RULE, sources_for_reply, strip_source_mentions, unlink_sources
+from bot.contact_links import PLACEHOLDER, contact_page, move_contacts_to_link
 from bot.prompt import extraction_reply, render_system_prompt
 from bot.reply_check import check_reply, repair_contacts, repair_unverified_prices, strip_tool_name_links, strip_unknown_links
 from bot.store_config import StoreNotConfigured
@@ -69,6 +72,19 @@ def log_for_review(question: str, reason: str, tools_used: list[str]) -> None:
 
 _BRANDS_BY_STORE: dict[str, tuple[float, list]] = {}    # store id -> (when loaded, brands)
 BRANDS_TTL = 300.0
+BRANDS_FAILED_TTL = 60.0                                  # a failed lookup is retried after a minute, not on every message
+
+# Per-turn time budget (BOT_TURN_DEADLINE seconds, default 25; 0 turns it off, e.g. for long eval runs). mw gives up after
+# 30 s, so past TOOL_ROUNDS_SHARE of the budget no new tool round starts and the model answers from what it has; past the
+# whole budget no further model call is made at all.
+TOOL_ROUNDS_SHARE = 0.6
+
+
+def turn_deadline() -> float:
+    try:
+        return max(0.0, float(os.getenv("BOT_TURN_DEADLINE", "25")))
+    except ValueError:
+        return 25.0
 
 
 def known_brands(store_uuid: str | None = None) -> list:
@@ -86,7 +102,8 @@ def known_brands(store_uuid: str | None = None) -> list:
         from bot.api_client import get_client
         rows = get_client(ChatContext(store_uuid=store_uuid)).brands()
         brands = [{"slug": b["slug"], "name": b["name"]} for b in rows if b.get("slug") and b.get("name")]
-    except Exception:
+    except Exception:                                    # API slow or down: remember that for a minute, so every message
+        _BRANDS_BY_STORE[store_uuid] = (time.monotonic() - BRANDS_TTL + BRANDS_FAILED_TTL, [])   # does not wait on it again
         return []
     _BRANDS_BY_STORE[store_uuid] = (time.monotonic(), brands)
     return brands
@@ -111,7 +128,7 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
         return {"reply": UNAVAILABLE_REPLY, "tools_used": [], "blocked": "store_not_configured"}
     store_uuid = getattr(ctx, "store_uuid", None)
     prompt = render_system_prompt(cfg)
-    system = None if prompt == SYSTEM_PROMPT else prompt   # only a store whose prompt differs sends its own
+    system = prompt + SOURCE_RULE + FOLLOW_UP_RULE                      # chat only: the suggested-next-questions line (bot/follow_ups.py)
 
     question = (user_message or "").strip()[:MAX_USER_CHARS]
     if not question:
@@ -121,9 +138,8 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
         log_for_review(question, "extraction_attempt", [])
         return {"reply": extraction_reply(cfg), "tools_used": [], "blocked": "extraction_attempt"}
 
-    if is_order_change_request(question):               # cancel / change / refund an order: fixed reply, the model never sees it
-        log_for_review(question, "order_change_request", [])
-        return {"reply": ORDER_CHANGE_REPLY, "tools_used": [], "blocked": "order_change_request"}
+    # Cancel / change / refund requests now reach the model, which answers from the store's own policy pages (and, for a
+    # logged-in customer, their order). A reply claiming the bot did or will do it is blocked by reply_check (action_claim).
 
     messages = _clean_history(history) + [{"role": "user", "text": question}]
     user_said = " ".join(m["text"] for m in messages if m["role"] == "user")   # figures the customer typed earlier may be repeated
@@ -152,10 +168,16 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
          lambda text: POLICY_NUDGE if is_bare_contact_reply(text, results, question, tools_used) else None),
     ]
     nudges_used: set[str] = set()
+    follow_ups: list[str] = []
 
     tool_decls = None if getattr(ctx, "customer_token", None) else VISITOR_TOOL_DECLARATIONS
 
+    started = time.monotonic()
+    deadline = turn_deadline()
     for _ in range(max_calls + 2):                      # room for the limit message and one last answer
+        if deadline and tools_used and time.monotonic() - started > deadline * TOOL_ROUNDS_SHARE:
+            log.warning("turn deadline: no more tool rounds after %.0fs", time.monotonic() - started)
+            break                                       # answer from what we have (the final-answer call below)
         try:
             turn = tracing.generate(llm, messages, system, tools=tool_decls)
         except Exception:
@@ -163,9 +185,10 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
             reason = "llm_error"
             break
         if not turn.tool_calls:
-            nudge = _first_nudge(nudges, nudges_used, turn.text)
+            text, follow_ups = split_follow_ups(turn.text, question)   # the chips line is never checked or nudged as reply text
+            nudge = _first_nudge(nudges, nudges_used, text or "")
             if nudge is None:
-                reply = turn.text
+                reply = text
                 break
             name, review_reason, instruction = nudge
             nudges_used.add(name)
@@ -202,12 +225,14 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
                     contact_results.append(result)
             messages.append({"role": "tool", "name": call.name, "result": result})
 
+    if reply is None and reason is None and tools_used and deadline and time.monotonic() - started > deadline:
+        reason = "turn_deadline"                                       # too late for one more model call: mw has given up
     if reply is None and reason is None and tools_used:                # ran out of turns still calling tools: ask once for an answer, no tools
         messages.append({"role": "user", "text": FINAL_ANSWER_NUDGE})
         try:
             last = tracing.generate(llm, messages, system, tools=tool_decls)
             if not last.tool_calls and (last.text or "").strip():
-                reply = last.text
+                reply, follow_ups = split_follow_ups(last.text, question)
         except Exception:
             log.exception("final answer call failed")
     blocked_reply = None                                               # the reply the safety check threw away, kept for the eval log
@@ -217,7 +242,10 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
         reply, reason = None, "empty_reply"
     if reply is not None and (holiday := holiday_hours_reply(question, results)):   # holidays are not in the store data: never let the model guess
         log_for_review(question, "holiday_hours_replaced", tools_used)
-        reply = holiday
+        reply, follow_ups = holiday, []
+    pre_contact_link = None
+    if reply is not None and PLACEHOLDER.search(reply):              # "[store phone]": use the Contact us link instead
+        reply, pre_contact_link = move_contacts_to_link(reply, question, contact_page(store_uuid), force=True)
     if reply is not None:
         trusted = store_contact_text(store_uuid)
         with tracing.span("reply_check", input=reply) as sp:
@@ -251,6 +279,18 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
         return {"reply": FALLBACK, "tools_used": tools_used, "blocked": reason, "blocked_reply": blocked_reply}
     if any(isinstance(r, dict) and (r.get("found") is False or r.get("error")) for r in results):
         log_for_review(question, "tool_found_nothing_or_error", tools_used)
+    # Policy answers: the page name comes out of the sentence and the page itself is linked under the reply instead.
+    reply = strip_source_mentions(reply)
+    sources = sources_for_reply(reply, results)
+    reply = unlink_sources(reply, sources)
+    # The store's phone and email are not tacked onto every answer: unless the customer asked for them, they become a
+    # "Contact us" link under the reply (bot/contact_links.py). Only looked up when the reply has contact details.
+    if "@" in reply or re.search(r"\d{3}\D{0,3}\d{4}", reply):
+        reply, contact_link = move_contacts_to_link(reply, question, contact_page(store_uuid))
+        if contact_link:
+            sources = sources + [contact_link]
+    if pre_contact_link and pre_contact_link not in sources:
+        sources = sources + [pre_contact_link]
     display = None
     try:
         products = cards_for_reply(reply, results)     # cards for the widget; every field comes from this turn's tool results
@@ -263,7 +303,11 @@ def _answer(user_message: str, llm, history: list[dict] | None = None, max_calls
     except Exception:                                   # a card problem must never cost the customer the answer
         log.exception("product cards failed")
         products, display = [], None
-    return {"reply": reply, "tools_used": tools_used, "blocked": None, "products": products, "display": display}
+    # Each suggested question passes the same check as a reply (no unknown prices, links, contacts or internal names).
+    follow_ups = [q for q in follow_ups
+                  if check_reply(q, results, user_said, trusted, contact_results, earlier_replies, cfg.allowed_domains)[0]]
+    return {"reply": reply, "tools_used": tools_used, "blocked": None, "products": products, "display": display,
+            "follow_ups": follow_ups, "sources": sources}
 
 
 def _product_details(slug: str, ctx) -> dict:

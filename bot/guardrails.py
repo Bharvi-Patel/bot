@@ -88,6 +88,7 @@ _STORE_CONTACT_TEXT: str | None = None     # cached get_store_info result; "" = 
 
 _CONTACT_BY_STORE: dict[str, tuple[float, str]] = {}
 CONTACT_TTL = 300.0                        # seconds; each store's contact details are cached separately
+CONTACT_FAILED_TTL = 60.0             # a failed lookup is retried after a minute, not on every message
 
 
 def store_contact_text(store_uuid: str | None = None) -> str:
@@ -103,10 +104,12 @@ def store_contact_text(store_uuid: str | None = None) -> str:
         try:
             info = TOOLS["get_store_info"]({}, ctx=ChatContext(store_uuid=store_uuid))
             if not isinstance(info, dict) or info.get("error") or info.get("found") is False:
-                return ""                  # unavailable: not cached, so the next call tries again
+                _CONTACT_BY_STORE[store_uuid] = (time.monotonic() - CONTACT_TTL + CONTACT_FAILED_TTL, "")
+                return ""                  # unavailable: retried after CONTACT_FAILED_TTL, not on every message
             text = json.dumps(info, default=str, ensure_ascii=False)
         except Exception:
             log.exception("could not load store contact details")
+            _CONTACT_BY_STORE[store_uuid] = (time.monotonic() - CONTACT_TTL + CONTACT_FAILED_TTL, "")
             return ""
         _CONTACT_BY_STORE[store_uuid] = (time.monotonic(), text)
         return text

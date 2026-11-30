@@ -125,6 +125,9 @@ HOURS_NUDGE = ("Call get_store_info now and answer about opening hours or closur
 PRODUCT_RETRY_NUDGE = ("That may be a product request with a spelling mistake. Correct the spelling, then call search_products "
                        "(or list_categories to find the category) before telling the customer we do not have it.")
 _PRODUCT_TOOLS = {"search_products", "recommend_products", "list_categories", "get_product_details"}
+# A problem with a purchase (cancel, return, wrong size or item, damage) is never a misspelt product request.
+_ORDER_PROBLEM = re.compile(r"\b(?:cancel\w*|refund\w*|return\w*|exchang\w*|replac\w*|wrong|damaged?|broken|missing|defect\w*|"
+                            r"my\s+order|ordered|received|delivered)\b", re.I)
 
 
 def declined_without_product_search(reply: str, question: str, tools_used: list, results: list) -> str | None:
@@ -135,6 +138,8 @@ def declined_without_product_search(reply: str, question: str, tools_used: list,
     if _PRODUCT_TOOLS & set(tools_used):
         return None
     if _POLICY_TOPIC.search(question) or _STORE_INFO_QUESTION.search(question) or _INTERNAL_QUESTION.search(question):
+        return None
+    if _ORDER_PROBLEM.search(question):
         return None
     if not _policy_searches_all_weak(results):
         return None

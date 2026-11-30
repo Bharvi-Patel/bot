@@ -14,6 +14,9 @@ class FakeClient:
     def faqs(self):
         return self._faqs
 
+    def store_pages(self):                 # no pages: only the FAQ list
+        return []
+
 
 FAQS = [
     {"slug": "payment", "question": "What payment methods do you accept?",
@@ -101,10 +104,10 @@ def test_an_override_wins_even_for_a_never_indexed_slug():
 def test_the_real_mattress_guide_becomes_guide_chunks_in_the_index_row_format():
     skipped, warnings = [], []
     rows = ai.page_rows(PageClient([page("mattress-buying-guide", PAGE_HTML)]), skipped=skipped, warnings=warnings)
-    assert len(rows) == 3 and skipped == [] and warnings == []          # the demo data in this page IS this store's own data
+    assert len(rows) == 8 and skipped == [] and warnings == []   # one chunk per topic (h2); the demo data in this page IS this store's own data
     assert {r["source_type"] for r in rows} == {"guide"} and {r["source_key"] for r in rows} == {"mattress-buying-guide"}
     assert all(r["url_path"] == "/mattress-buying-guide" and r["updated_at"] == "2026-06-07" for r in rows)
-    assert rows[0]["heading"] == "Mattress Buying Guide" and rows[1]["heading"] == "Mattress Buying Guide > Choosing the right firmness"
+    assert rows[0]["heading"] == "Mattress Buying Guide" and rows[3]["heading"] == "Mattress Buying Guide > Choosing the right firmness"
     for r in rows:
         assert r["content"].startswith(r["heading"]) and r["content_hash"] == hashlib.sha256(r["content"].encode()).hexdigest()
         assert r["embedding"] is None and "<" not in r["content"]
@@ -166,3 +169,25 @@ def test_strip_boilerplate_removes_any_stores_trailing_contact_footer():
     body = "Returns are accepted within 30 days.\nCall (555) 123-4567\n\nhelp@acmevet.com"
     assert strip_boilerplate(body) == "Returns are accepted within 30 days."
 
+
+
+HOME_FAQ_HTML = (
+    '<div class="hero">Welcome</div><script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage",'
+    '"mainEntity":[{"@type":"Question","name":"Do you offer financing?","acceptedAnswer":{"@type":"Answer",'
+    '"text":"Yes. We offer flexible financing through LendPro."}},{"@type":"Question","name":"Do you deliver?",'
+    '"acceptedAnswer":{"@type":"Answer","text":"Yes. <b>Local</b> delivery from our showroom."}}]}</script>')
+
+
+def test_faq_markup_in_any_live_page_becomes_one_faq_row_per_question():
+    home = page("home-page", HOME_FAQ_HTML)
+    hidden = dict(page("financing-by-lendpro", HOME_FAQ_HTML), status=0)
+    rows = ai.structured_faq_rows(PageClient([home, hidden]))
+    assert [(r["source_type"], r["source_key"], r["title"], r["url_path"]) for r in rows] == [
+        ("faq", "home-page#faq-1", "Do you offer financing?", "/"),
+        ("faq", "home-page#faq-2", "Do you deliver?", "/")]
+    assert rows[1]["content"] == "Do you deliver?\n\nYes. Local delivery from our showroom."
+
+
+def test_pages_without_faq_markup_or_with_broken_markup_add_nothing():
+    assert ai.faqs_in_html("<p>No FAQ here</p>") == []
+    assert ai.faqs_in_html('<script type="application/ld+json">{not json</script>') == []

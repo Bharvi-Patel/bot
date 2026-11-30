@@ -59,8 +59,11 @@ STATUS_NOTE = ("Begin your reply with the order's status, for example \"Order 12
                "and order number in this result, and list the items if the customer asked. Say only that the order is marked with that status. "
                "Do not say whether payment was received or promise shipping, delivery dates, tracking or cancellation: none of that "
                "is on file. Do not say whether payment was received. "
-               "You cannot cancel, change, refund or return an order. If the customer asked for any of that, say plainly that it "
-               "cannot be done in this chat, then give the store's phone and email so they can ask the store (use get_store_info). "
+               "You cannot cancel, change, refund, return or replace an order yourself. If the customer reported a problem "
+               "(wrong size, wrong or damaged item) or asked for any of that, say which order and items from this result it "
+               "most likely is (ask which one if several could match), apply the store's policy from search_policies (call it "
+               "if you have not), give the next steps the policy gives, then the store's phone and email (use get_store_info). "
+               "Never say it was or will be cancelled, refunded or replaced. "
                "Never reply with only the store's phone and email: answer the order question first. "
                "Never repeat the customer's email, and never work out totals yourself.")
 

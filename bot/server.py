@@ -12,7 +12,7 @@ POST /chat
                      store API for order questions; the API decides which orders are theirs. It is never logged or shown.
   Body (JSON, nothing else is accepted):
     {"message": "...", "history": [{"role": "user" | "assistant", "text": "..."}]}
-  Reply: {"reply": "...", "blocked": null | "<reason>", "products": [<card>, ...]}
+  Reply: {"reply": "...", "blocked": null | "<reason>", "products": [<card>, ...], "follow_ups": ["<question>", ...], "sources": [{"label", "url"}]}
     products: cards for the products the reply names (image, name, price, link to /p/<slug>, note = a short
     description), for the widget to draw; see bot/product_cards.py for the card fields. Empty when the reply names no product.
     display: when there are cards, the reply without its product lines (those became the cards' notes). The widget
@@ -69,6 +69,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -80,7 +81,7 @@ from bot.store_config import StoreNotConfigured, service_key_from_env, service_k
 try:
     from dotenv import load_dotenv
     load_dotenv()
-except ImportError:
+except (ImportError, OSError):     # no python-dotenv, or a root-only .env: systemd's EnvironmentFile already set the values
     pass
 
 log = logging.getLogger(__name__)
@@ -123,6 +124,8 @@ class ChatResponse(BaseModel):
     blocked: str | None = None
     products: list[ProductCard] = Field(default_factory=list)
     display: str | None = None
+    follow_ups: list[str] = Field(default_factory=list)      # suggested next questions, shown as chips under the reply
+    sources: list[dict[str, str]] = Field(default_factory=list)   # [{"label", "url"}]: store pages the answer came from
 
 
 @dataclass(frozen=True)
@@ -265,10 +268,14 @@ def create_app(answer_fn: Callable[..., dict] | None = None, llm_factory: Callab
     app.add_middleware(_BodyLimit, max_bytes=limits.max_body_bytes, per_path={RINGG_PATH: RINGG_MAX_BODY_BYTES})
     app.add_middleware(_AccessLog)                       # added last = outermost: it sees what the body limit answers too
     access_log.setLevel(logging.INFO)
-    if not logging.getLogger().handlers and not access_log.handlers:       # uvicorn only configures its own loggers
+    # uvicorn only configures its own loggers, so without this every bot.* INFO line (warm-up, Ringg events, order lookups)
+    # was dropped and warnings printed without time or level. One handler on the "bot" package logger covers them all.
+    bot_log = logging.getLogger("bot")
+    if not logging.getLogger().handlers and not bot_log.handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-        access_log.addHandler(handler)
+        bot_log.addHandler(handler)
+        bot_log.setLevel(logging.INFO)
     client_limiter = SlidingWindowLimiter(limits.per_client)
     store_limiter = SlidingWindowLimiter(limits.per_store)
     app.state.gate = ConcurrencyGate(limits.max_concurrent)
@@ -299,7 +306,10 @@ def create_app(answer_fn: Callable[..., dict] | None = None, llm_factory: Callab
                 factory = llm_factory
                 if factory is None:
                     from bot.llm import get_llm as factory
-                state["llm"] = factory()
+                try:
+                    state["llm"] = factory()
+                except SystemExit as exc:                # ensure_model() exits on a wrong model name: in the service that is
+                    raise RuntimeError(str(exc)) from None   # an ordinary error (502 + log), never a 500 crash of the request
             return state["llm"]
 
     def trusted_context(
@@ -335,7 +345,22 @@ def create_app(answer_fn: Callable[..., dict] | None = None, llm_factory: Callab
 
     @app.get("/health")
     def health() -> dict[str, bool]:
+        """Liveness: the process answers. Use /ready to know whether it can actually answer customers."""
         return {"ok": True}
+
+    @app.get("/ready")
+    def ready():
+        """Readiness for a load balancer or monitor: 503 when policy search failed to load or the model client cannot be
+        built (wrong key or model name). Never shows a secret or an error text, only states."""
+        from bot.tools.search_policies import WARM_UP
+        checks = {"policy_search": WARM_UP.get("status", "off")}
+        try:
+            llm()
+            checks["model"] = "ready"
+        except Exception:
+            checks["model"] = "failed"
+        ok = checks["policy_search"] != "failed" and checks["model"] == "ready"
+        return JSONResponse({"ok": ok, **checks}, status_code=200 if ok else 503)
 
     @app.post("/chat", response_model=ChatResponse)
     def chat(body: ChatRequest, request: Request, ctx: ChatContext = Depends(trusted_context)) -> ChatResponse:
@@ -365,7 +390,7 @@ def create_app(answer_fn: Callable[..., dict] | None = None, llm_factory: Callab
         request.state.blocked = out.get("blocked")
         request.state.tools = out.get("tools_used")
         return ChatResponse(reply=out["reply"], blocked=out.get("blocked"), products=out.get("products") or [],
-                            display=out.get("display"))
+                            display=out.get("display"), follow_ups=out.get("follow_ups") or [], sources=out.get("sources") or [])
 
     def _emit_event(request: Request, ctx: ChatContext, outcome: str, blocked_reason: Any, started: float, tool_events: list) -> None:
         try:

@@ -27,3 +27,13 @@ eval_phase*_results.json
 
 logs/
 events/
+
+# Ingest scratch files (written to the working folder by rag/*.py)
+chunks.jsonl
+products.jsonl
+products_scope.json
+chunks_*.jsonl
+products_*.jsonl
+products_scope_*.json
+
+docs/

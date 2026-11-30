@@ -81,8 +81,15 @@ def test_retries_on_server_error_then_succeeds():
     assert len(t.requests) == 2
 
 
-def test_retries_on_timeout_and_gives_up():
+def test_a_timeout_is_not_retried_so_one_hung_call_stays_under_the_30s_limits():
     client, t = make(TimeoutError(), TimeoutError(), TimeoutError(), retries=2)
+    with pytest.raises(ApiError) as e:
+        client.categories()
+    assert not e.value.retryable and len(t.requests) == 1
+
+
+def test_a_refused_connection_is_retried_and_then_gives_up():
+    client, t = make(ConnectionRefusedError(), ConnectionRefusedError(), ConnectionRefusedError(), retries=2)
     with pytest.raises(ApiError) as e:
         client.categories()
     assert e.value.retryable and len(t.requests) == 3

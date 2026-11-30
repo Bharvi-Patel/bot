@@ -94,6 +94,8 @@ def scrub_text(text: str, terms: tuple[str, ...] | None = None) -> str:
 _CONN: Any = None
 _CONN_URL: str | None = None
 _CONN_LOCK = threading.Lock()
+STATEMENT_TIMEOUT_MS = 8000
+WARM_UP: dict[str, str] = {"status": "off"}    # off | loading | ready | failed (shown by /ready)
 
 
 def _default_run_query(sql: str, params: list) -> list[dict]:
@@ -108,8 +110,16 @@ def _default_run_query(sql: str, params: list) -> list[dict]:
             if _CONN is None or _CONN.closed or _CONN_URL != url:
                 if _CONN is not None:
                     _close_quietly(_CONN)
-                _CONN = psycopg.connect(url, row_factory=dict_row, autocommit=True, connect_timeout=15)
+                # TCP keepalives + tcp_user_timeout: a connection silently dropped by a NAT gateway (AWS drops idle ones after
+                # ~350 s) fails within seconds instead of hanging ~15 min while holding _CONN_LOCK for every search.
+                _CONN = psycopg.connect(url, row_factory=dict_row, autocommit=True, connect_timeout=5,
+                                        keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+                                        tcp_user_timeout=10000)
                 _CONN_URL = url
+                try:                                    # a runaway query cannot hold the lock either (best effort: a
+                    _CONN.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}", None)   # transaction pooler may drop it)
+                except Exception:
+                    pass
             try:
                 return _CONN.execute(sql, params).fetchall()
             except psycopg.OperationalError:            # dropped by the server (Neon suspend, network): reconnect once
@@ -130,14 +140,18 @@ def _close_quietly(con: Any) -> None:
 def warm_up() -> None:
     """Load the embedding model and open the database connection now, so the first policy question does not wait for them
     (the model takes about 30 s to load, and Ringg gives a voice tool 30 s). Never raises."""
+    WARM_UP["status"] = "loading"
     try:
         from bot.embeddings import embed_query
         embed_query("warm up")
         if os.environ.get("RAG_DB_URL"):
             _default_run_query("select 1 as ok", [])
+        WARM_UP["status"] = "ready"
         log.info("policy search warmed up")
-    except Exception:
-        log.warning("policy search warm-up failed; the first question will load it instead", exc_info=True)
+    except Exception as exc:
+        WARM_UP["status"], WARM_UP["error"] = "failed", type(exc).__name__
+        log.error("policy search warm-up failed; policy, shipping and recommendation answers may be unavailable",
+                  exc_info=True)
 
 
 def _vector_literal(vec: list[float]) -> str:

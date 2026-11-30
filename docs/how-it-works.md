@@ -180,7 +180,8 @@ UUID and token. The token is excluded from `repr()`, logs and traces.
 3. **Empty message** → "How can I help you today?".
 4. **Gates** (`bot/gates.py`), answered with a fixed reply and **no model call**:
    - attempts to read the bot's instructions, tools or database, or other customers' data → refusal;
-   - requests to cancel / change / refund an order → "I can't cancel, change or refund orders in this chat...".
+   - (Cancel / change / refund requests are no longer answered here. Since 30 Nov they go to the model, which answers them
+     from the store's own policy pages; see "Order problems" in B2.)
 5. **Tool list**: a visitor gets every tool except `get_order_status`; a logged-in customer (token present) gets all of them.
 
 ### B2. The model ↔ tools loop
@@ -202,6 +203,15 @@ Up to **5 tool calls per message**, plus room for one last answer:
    | bare contact | the pages answered the question but the reply only gave a phone number | answer from the pages |
 
 4. If the loop ends still calling tools, the model is asked once for a final answer without tools.
+
+**Order problems** (wrong size, wrong or damaged item, return, exchange, cancel, refund). The prompt tells the model to
+answer the way a store employee would, not with contact details alone. A logged-in customer's order is looked up and
+named, with a question if several could match. The model searches the store's policy with fixed policy words:
+"inspection damage and claims" for a wrong or damaged item, "returns and exchanges" for a return or a wrong size,
+"cancellation deposits and fees" for a cancellation. It then says which rule applies (time limit, fee, final sale,
+any exception the page allows), gives the page's next steps, and gives the store's contact details as the way to
+start it. It never says it did, or will do, the change; the reply check blocks such claims (`action_claim`). For
+these questions the product-retry nudge is skipped.
 
 ### B3. After the draft reply
 1. **Holiday hours**: holidays are not in the store data, so a holiday question gets a reply built from the regular hours
@@ -263,9 +273,34 @@ Every chat reply, before it is sent, in this order:
 | Phone numbers | every number is the store's own | swapped for the store's real number, or blocked |
 | Links | every link was returned by a tool, or is a path on **this store's** own domains | unknown links removed, the answer kept |
 | Quotes | a quoted passage (6+ words) appears word for word in a tool result | blocked |
+| Order actions | the reply does not say the bot cancelled, refunded, replaced or arranged anything ("I've cancelled...", "your refund has been processed") | blocked |
 
 Up to two repair rounds are tried; a reply that still fails is replaced by the fallback and logged with its reason.
 Voice replies do **not** go through this check (Ringg's own model speaks; see section 9).
+
+### D1b. Suggested next questions (chips)
+The chat model ends its answer with a line `Next questions: q1 | q2 | q3` (the rule is added by the router, so the voice
+prompt never has it). `bot/follow_ups.py` takes that line off the reply before the reply check, so neither the shown text
+nor the saved history contains it. Each question is kept only if it is under 70 characters, has no price, link, phone or
+email, is not something the bot must refuse (discounts, stock checks, cancelling or changing an order), is not the
+customer's own question again, and passes the same reply check. At most 3 are returned as `follow_ups`; a blocked reply
+has none. No extra model call is made. `mw` passes them on, and `ChatWidget.vue` shows them as buttons under the latest
+reply; clicking one sends it as the next message.
+
+### D1c. Source links
+For a policy answer the chat model states the rule without naming the page ("Only accessories can be exchanged...", not
+"According to our Terms and Conditions page, ..."); a leftover "According to our ... page," lead-in is removed
+(`bot/sources.py`). The pages the reply actually used (their chunk shares 6+ distinctive words with the reply) are returned
+as `sources`: at most 2 `{label, url}`, the label being the section heading ("Returns & Exchanges") and the url the page's
+own path from the search result. `mw` passes only on-site paths, and `ChatWidget.vue` shows them as links under the reply.
+Chat only; voice never reads links.
+
+**Contact details:** the store's phone and email are no longer added at the end of every chat answer. Unless the customer
+asked for them (phone, number, call, email, contact, reach...), a trailing contact block becomes one line ("You can reach
+the store through the Contact us link below.") and an inline "contact us at <phone> or <email>" loses the numbers; a
+**Contact us** link to the store's own live contact page (found in `GET /stores` pages, cached 5 min) is added under the
+reply (`bot/contact_links.py`). A store with no contact page keeps the details in the text. A "[store phone]"-style
+placeholder is moved the same way, and blocked by the reply check if one is left.
 
 ### D2. Presenting it in the widget
 - `mw` returns `{reply, blocked}`; the widget adds the reply to the conversation and to `sessionStorage`.
@@ -294,7 +329,7 @@ Customer asks "where is my order?" in the chat
 - **A number that is not theirs, or does not exist** → the same answer either way ("no order on your account matches"),
   so nothing reveals whether an order number exists.
 - **Not logged in** → "log in to your account and ask again"; the order tool is not even offered to the model.
-- **Never**: changing or cancelling orders (blocked before the model), payment status, delivery promises, quantities
+- **Never**: changing or cancelling orders (the bot explains the store's rule and next steps; claims that it did are blocked), payment status, delivery promises, quantities
   (the list endpoint has none; `GET /orders/{uuid}` does).
 - **Voice never has orders**: a caller cannot prove who they are.
 
@@ -382,12 +417,12 @@ embedding. Prices on product rows are only a search hint.
 
 ```
 python rag/ingest_store.py <store-uuid>   (or --all for every enabled store in stores/)
-  1. rag/api_ingest.py     store API -> chunks.jsonl        FAQs (/faqs/global), live policy/guide pages (/page/{slug}),
+  1. rag/api_ingest.py     store API -> chunks_<uuid>.jsonl       FAQs (/faqs/global), live policy/guide pages (/page/{slug}),
                                                             blogs with --include-blogs (/blogs/active, /blogs/{slug})
-  2. rag/sync.py           chunks.jsonl -> RAG database     embed new/changed text, update changed rows, delete gone pages
-  3. rag/api_products.py   store API -> products.jsonl      every product under the top-level categories (/categories/tree,
+  2. rag/sync.py           chunks_<uuid>.jsonl-> RAG database     embed new/changed text, update changed rows, delete gone pages
+  3. rag/api_products.py   store API -> products_<uuid>.jsonl     every product under the top-level categories (/categories/tree,
                                                             /categories/{slug}/products, /product/{slug}), one document each
-  4. rag/sync_products.py  products.jsonl -> RAG database   embed and load; delete products that left those categories
+  4. rag/sync_products.py  products_<uuid>.jsonl-> RAG database   embed and load; delete products that left those categories
   --skip-products: steps 1-2 only.  --dry-run: build the files, write nothing to the database.
 ```
 
@@ -397,6 +432,10 @@ python rag/ingest_store.py <store-uuid>   (or --all for every enabled store in s
 - HTML is turned into plain text, repeated site boilerplate is removed, and sentences containing the store's `scrub_terms`
   (for example other showrooms' cities) are removed.
 - A page that still contains another store's demo text is reported as a warning.
+
+**Chunking:** a page is split at its headings, and every top-level heading (h2) starts its own chunk once the chunk so far
+has 150+ characters. Packing several topics into one chunk ("Delivery Service" + "Returns & Exchanges" + "Deposits & Fees")
+blurred its match so much that questions about returns or cancellations only matched it weakly (changed 30 Nov).
 
 **Updating (steps 2 and 4):** only rows whose text hash changed are re-embedded. Every statement is limited to **one
 store's** rows, so ingesting one store can never change or delete another store's rows.

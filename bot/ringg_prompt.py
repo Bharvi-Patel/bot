@@ -26,7 +26,7 @@ from bot.prompt import render_system_prompt
 from bot.stores import config_for
 
 # Lines of the shared prompt that are about get_order_status, which the Ringg agent does not have.
-_ORDER_RULE_STARTS = ("- Orders: use get_order_status", "- When an order is found", "- If it finds no order",
+_ORDER_RULE_STARTS = ("- Orders: use get_order_status", "- When an order is found", "- If it finds no order", "- Order problems:",
                       "- If a message mixes an order question")
 _ORDERS_CANNOT = ("- Orders: you cannot look up orders here. If the customer asks about an order, tell them to log in to their account "
                   "on the website and check it there, or to contact the store, and give the store's phone or email from get_store_info. "
@@ -65,7 +65,10 @@ _VOICE_CONTACT_EDITS = (
     (" To give contact details, call get_store_info first and copy the phone or email from its result; never write an email address or phone number from memory.", ""),
     ("say you don't have that information and give the store's phone or email.", "say you don't have that information and suggest checking the store's website."),
     ("or to contact the store, and give the store's phone or email from get_store_info.", "or to contact the store through its website."),
-    ("and give the store's phone or email so they can ask the store.", "and suggest they ask the store through its website."),
+    ("help the way a store employee would, never with contact details alone.", "help the way a store employee would."),
+    ("then give the store's phone and email as the way to start it.",
+     "then tell them the store's team starts it, and offer to give the store's phone number."),
+    ("say you don't have that policy and give the contact details.", "say you don't have that policy and suggest checking the store's website."),
     ("\n- Give contact details as plain lines and do not add notes about where they came from.", ""),
     ("\n- Phone numbers and email addresses: copy them only from a get_store_info result. To give contact details, call get_store_info first. Never write one from memory.",
      "\n- Do not offer or volunteer the store's phone number or email address. Give one only when the caller asks for it: call "
@@ -106,8 +109,10 @@ def _shared_config(vertical: str = "general"):
 
 
 # Ringg offers an on-call tool to its model only where the prompt mentions it as @||tool_name||; a plain name is just text.
-ATTRIBUTE_VALUES_LINE = ("- To find which values a filter has (for example the colors or bed sizes among the matching products), use "
-                         "list_attribute_values with the filter group and the product word, then pass the value to search_products.")
+ATTRIBUTE_VALUES_LINE = ("- Only when the customer names a color, size or material (for example a grey sofa or a king bed), use "
+                         "list_attribute_values with the filter group and the product word to find the catalog's value, then pass "
+                         "it to search_products. Never use it to find a type of product or a price range: for those, use "
+                         "list_categories and search_products. If it is not available, search without the filter.")
 
 
 def with_tool_mentions(text: str) -> str:

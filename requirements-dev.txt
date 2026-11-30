@@ -2,3 +2,4 @@
 # The runtime bot service and API ingests never connect to MySQL.
 -r requirements.txt
 mysql-connector-python>=8.4
+pytest>=8

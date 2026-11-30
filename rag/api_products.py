@@ -1,8 +1,8 @@
-"""Build products.jsonl for ONE store from its storefront API (no MySQL). It replaces the old MySQL builder, which has been removed.
+"""Build products_<store uuid>.jsonl for ONE store from its storefront API (no MySQL). It replaces the old MySQL builder, which has been removed.
 
   python rag/api_products.py <store-uuid> --slug mattresses-and-bedding --slug home-office-and-study-desks
   python rag/api_products.py <store-uuid> --keyword desk --limit 50
-  python rag/sync_products.py <store-uuid>          (embeds and loads products.jsonl, as before)
+  python rag/sync_products.py <store-uuid>          (embeds and loads products_<store uuid>.jsonl, as before)
 
 Differences from build_products.py:
   * Category slugs come from the API's category tree, so they match what list_categories shows the model.
@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> None:
     import argparse
     from bot.api_client import ApiClient, ApiConfig
     from bot.store_config import valid_store_id
-    ap = argparse.ArgumentParser(description="Write products.jsonl for one store from its storefront API.")
+    ap = argparse.ArgumentParser(description="Write products_<store uuid>.jsonl for one store from its storefront API.")
     ap.add_argument("store_uuid")
     ap.add_argument("--slug", action="append", default=[], help="category slug (its sub-categories are included)")
     ap.add_argument("--keyword", action="append", default=[], help="every category whose name contains this word")
@@ -195,13 +195,14 @@ def main(argv: list[str] | None = None) -> None:
     skipped: list = []
     notes: list = []
     rows = ingest(ApiClient(ApiConfig.from_env(args.store_uuid)), args.slug, args.keyword, args.limit, skipped, notes)
-    with open("products.jsonl", "w", encoding="utf8") as fh:
+    with open(f"products_{args.store_uuid}.jsonl", "w", encoding="utf8") as fh:   # per store: overlapping ingests never mix
         for r in rows:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    # sync_products.py deletes indexed products inside these roots that are missing from products.jsonl. A trial run
+    # sync_products.py deletes indexed products inside these roots that are missing from products_<store uuid>.jsonl. A trial run
     # (--limit) or a keyword-only run holds only part of a category, so it gets NO roots and can never delete anything.
     roots = [] if (args.limit or args.keyword) else sorted(args.slug)
-    json.dump({"roots": roots}, open("products_scope.json", "w"))
+    with open(f"products_scope_{args.store_uuid}.json", "w", encoding="utf8") as fh:
+        json.dump({"roots": roots}, fh)
     print(f"wrote {len(rows)} products for store {args.store_uuid}")
     if not roots:
         print("  NOTE: partial run, so the scope is empty: sync_products will add and update but remove nothing.")

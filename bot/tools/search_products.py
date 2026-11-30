@@ -468,10 +468,20 @@ def search_products(args: dict[str, Any], client: ApiClient | None = None, ctx=N
             result["note"] += (" Before saying we have none, look up the type with list_categories and search its category_slug "
                                "(with the same price limit); a keyword only matches words in product names.")
         if type_words and not_the_type[0]:
+            from bot.synonyms import alternatives
             result["not_this_type"] = not_the_type[0]
-            result["note"] = (f"No product is a {keyword}: the {not_the_type[0]} products the search found only mention the word in "
-                              f"their description (for example a cushioned bench). Tell the customer plainly that we don't seem to "
-                              f"carry {keyword}. Do not list those products as {keyword}. You may offer to look for something related.")
+            alts = alternatives(keyword)
+            if alts:                                     # "cushion" is filed as pillows: never say we don't carry them
+                result["try_instead"] = list(alts)
+                result["note"] = (f"No product is named {keyword}, but stores usually file them under another word. Call "
+                                  f"list_categories with keyword {keyword} (it finds the store's own category, such as "
+                                  f"{alts[0]}) and search that category_slug with the same price limit before answering. "
+                                  f"Do not say we don't carry {keyword} yet.")
+            else:
+                result["note"] = (f"No product is a {keyword}: the {not_the_type[0]} products the search found only mention the word "
+                                  f"in their description (for example a cushioned bench). Tell the customer plainly that we don't "
+                                  f"seem to carry {keyword}. Do not list those products as {keyword}. You may offer to look for "
+                                  f"something related.")
         if hi is not None and fetched["complete"]:
             near = sorted((p for p in fetched["base_kept"] if p.get("price") is not None and p["price"] > hi),
                           key=lambda p: p["price"])[:3]

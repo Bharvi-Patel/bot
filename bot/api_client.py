@@ -176,7 +176,10 @@ class ApiClient:
             except urllib.error.HTTPError as exc:
                 err = self._error_from_body(exc.read(), exc.code)
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                err = ApiError(f"could not reach the store API: {exc}", retryable=True)
+                # A timed-out API is not retried: a hung API rarely answers on the next try, and 10 s x 3 attempts would
+                # already outlast mw's and Ringg's 30 s limits. Refused / reset connections are retried (quick failures).
+                timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+                err = ApiError(f"could not reach the store API: {exc}", retryable=not timed_out)
             except ApiError as exc:
                 err = exc
             last = err

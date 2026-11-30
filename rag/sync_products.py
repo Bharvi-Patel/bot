@@ -1,10 +1,10 @@
-"""Phase 4: load products.jsonl into rag_chunks (Postgres). Same rules as 5.7:
+"""Phase 4: load products_<store uuid>.jsonl into rag_chunks (Postgres). Same rules as 5.7:
   - embeds only products whose content_hash changed (a changed product's old row is replaced)
   - unchanged products: only the metadata (price, brand, categories, title, url) is refreshed, no re-embedding
-  - removes product rows that are gone, but ONLY inside the categories you built (products_scope.json), never other categories
+  - removes product rows that are gone, but ONLY inside the categories you built (products_scope_<store uuid>.json), never other categories
 Every statement is limited to ONE store's rows (store_uuid), so syncing one store can never read, change or delete another
 store's products. Needs RAG_DB_URL. The first run loads the embedding model.
-Usage:  python sync_products.py <store uuid>   (the store whose rows products.jsonl holds)"""
+Usage:  python sync_products.py <store uuid>   (the store whose rows products_<store uuid>.jsonl holds)"""
 import json, os, pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import psycopg
@@ -15,10 +15,12 @@ def main(argv=None):
     from bot.store_config import valid_store_id
     argv = sys.argv if argv is None else argv
     if len(argv) != 2 or not valid_store_id(argv[1]):
-        sys.exit("usage: python sync_products.py <store uuid>   (syncs products.jsonl into that store's rows only)")
+        sys.exit("usage: python sync_products.py <store uuid>   (syncs products_<store uuid>.jsonl into that store's rows only)")
     store = argv[1]
-    rows = [json.loads(l) for l in open("products.jsonl", encoding="utf8")]
-    roots = json.load(open("products_scope.json"))["roots"]
+    with open(f"products_{store}.jsonl", encoding="utf8") as fh:          # written by api_products.py for this store
+        rows = [json.loads(l) for l in fh]
+    with open(f"products_scope_{store}.json", encoding="utf8") as fh:
+        roots = json.load(fh)["roots"]
     want = {r["source_key"]: r for r in rows}
     with psycopg.connect(os.environ["RAG_DB_URL"]) as con:
         have = {k: h for k, h in con.execute(

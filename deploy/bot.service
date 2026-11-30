@@ -1,20 +1,31 @@
 [Unit]
 Description=B3 Storefront AI Shopping Assistant (Single Worker)
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
+User=b3bot
+Group=b3bot
 WorkingDirectory=/opt/b3-bot
+# .env must be readable by b3bot (chmod 640, owner root, group b3bot); see deploy/README.md section 3.
 EnvironmentFile=/opt/b3-bot/.env
 Environment="BOT_STORE_CONFIG_DIR=/opt/b3-bot/stores"
 Environment="BOT_EVENTS_DIR=/opt/b3-bot/events"
-# IMPORTANT: Run exactly 1 worker because rate limiters, concurrency gate, and Ringg webhook dedupe are in-memory.
-# Bind only to loopback (127.0.0.1) or a private VPC interface reachable only by mw/API.
+# Hugging Face cache for the embedding model (~0.5 GB). Must be writable by the service user: www-data's home is a
+# root-owned /var/www on Debian/Ubuntu, so without this the model cannot be downloaded and policy search stays unavailable.
+Environment="HF_HOME=/opt/b3-bot/.cache/huggingface"
+# IMPORTANT: run exactly 1 worker: rate limiters, the concurrency gate and Ringg webhook dedupe are in memory.
+# Bind to loopback only. mw reaches it on 127.0.0.1:8100; Ringg reaches /ringg/tools/* and /webhooks/ringg through the
+# HTTPS reverse proxy in deploy/nginx-ringg.conf, which exposes those two paths and nothing else.
 ExecStart=/opt/b3-bot/.venv/bin/uvicorn --factory bot.server:create_app --host 127.0.0.1 --port 8100 --workers 1 --no-access-log
 Restart=always
 RestartSec=3
+# Logs go to the journal: journalctl -u bot -f
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/b3-bot/events /opt/b3-bot/logs /opt/b3-bot/.cache
 
 [Install]
 WantedBy=multi-user.target

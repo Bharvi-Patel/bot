@@ -1,13 +1,21 @@
-psycopg[binary]>=3.1
-sentence-transformers>=3.0,<6        # 6.x needs transformers 5, which breaks Nomic's model code
+# Runtime dependencies of the bot service and the RAG ingest. Lower bounds are the versions tested on 30 Nov 2026;
+# upper bounds stop a fresh server from silently picking up a new major version.
+#
+# On a Linux server install the CPU build of torch FIRST (sentence-transformers would otherwise pull the CUDA build and
+# several GB of nvidia packages):
+#   pip install "torch>=2.4,<3" --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements.txt
+psycopg[binary]>=3.1,<4
+pgvector>=0.3,<1                       # rag/sync.py, rag/sync_products.py: registers the vector type when writing rows
+sentence-transformers>=3.0,<6          # 6.x needs transformers 5, which breaks Nomic's model code
 transformers>=4.41,<5                  # 5.x removed get_extended_attention_mask, which nomic-embed-text-v1.5 calls
-einops
-python-dotenv>=1.0
+einops>=0.7,<1
+python-dotenv>=1.0,<2
 tzdata>=2024.1
-pytest>=8
-google-genai
-openai>=1.40
-groq>=0.11
-beautifulsoup4>=4.12
-fastapi>=0.110
-uvicorn>=0.29
+google-genai>=1.0,<3
+openai>=1.40,<3
+groq>=0.11,<2
+beautifulsoup4>=4.12,<5
+fastapi>=0.110,<1
+uvicorn>=0.29,<1
+langfuse>=3,<5                         # optional tracing (bot/tracing.py); without it LANGFUSE_* keys silently do nothing

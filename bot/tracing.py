@@ -176,7 +176,7 @@ def generate(llm: Any, messages: list[dict], system: str | None = None, tools: l
     """llm.generate(messages) as a traced generation, with the tokens it used. Per-store system prompt and per-turn
     tool declarations are passed only when provided and accepted by the adapter, so test fakes keep working."""
     kw: dict[str, Any] = {}
-    if system is not None:
+    if system is not None and _accepts_kw(llm.generate, "system"):
         kw["system"] = system
     if tools is not None and _accepts_kw(llm.generate, "tools"):
         kw["tools"] = tools

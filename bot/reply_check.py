@@ -20,6 +20,17 @@ _PRICE = re.compile(r"\$\s?(\d[\d,]*(?:\.\d{1,2})?)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE = re.compile(r"(?<!\d)\(?\d{3}\)?[\s.\u2010-\u2015-]*\d{3}[\s.\u2010-\u2015-]*\d{4}(?!\d)")
 _BLOCKED = re.compile(r"base_price|vw_chat|information_schema|chatbot_ro|markup|rag_chunks|\b\w+_(?:db|dev)\b", re.I)   # internal names; the last one is any "<store>_db" / "<store>_dev" database name
+from bot.contact_links import PLACEHOLDER as _PLACEHOLDER  # noqa: E402  "[store phone]" stand-ins are never sent
+
+# The bot cannot cancel, refund, return or replace anything, so a reply saying it did, or that it will, is never sent:
+# "I've cancelled your order", "I'll process a refund", "your replacement has been arranged".
+# A question ("Can I exchange it?", "How do I return it?") is not a claim.
+_ACTION_CLAIM = re.compile(
+    r"(?<!\bcan\s)(?<!could\s)(?<!\bmay\s)(?<!should\s)(?<!\bdo\s)(?<!\bdid\s)(?<!\bhow\s)\bI(?:'ve|\s+have|'ll|\s+will|\s+am|'m)?\s+(?:just\s+|now\s+|already\s+|gone\s+ahead\s+and\s+|going\s+to\s+)?"
+    r"(?:cancel|refund|process|initiat|submit|arrang|schedul|replac|exchang|issu|approv)\w*"
+    r"|\byour\s+(?:refund|replacement|exchange|return|cancellation)\s+(?:has\s+been|is\s+being|will\s+be|is)\s+"
+    r"(?:processed|approved|issued|arranged|started|initiated|scheduled|confirmed|on\s+its\s+way)", re.I)
+
 
 
 _LEAK_WORDS: re.Pattern | None = None
@@ -331,6 +342,12 @@ def check_reply(reply: str, tool_results: list, user_message: str = "", trusted_
         return False, "unverified_price"
     if _BLOCKED.search(reply) or _leak_words().search(reply) or _copies_system_prompt(reply):
         return False, "internal_leak"
+    if _PLACEHOLDER.search(reply):
+        log.warning("reply blocked, placeholder instead of real contact details")
+        return False, "placeholder"
+    if _ACTION_CLAIM.search(reply):
+        log.warning("reply blocked, claims an order action the bot cannot take")
+        return False, "action_claim"
     contact_src = tool_results if contact_results is None else contact_results
     dumped = json.dumps(contact_src, default=str, ensure_ascii=False) + " " + trusted_text
     bad_email = _emails(reply) - _emails(dumped) - _emails(user_message)     # the customer may see their own typed email

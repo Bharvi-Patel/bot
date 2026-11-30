@@ -86,6 +86,9 @@ class _FakeCon:
 
     def execute(self, sql, params):
         import psycopg
+        if sql.startswith("SET statement_timeout"):     # per-connection setup, not a search query
+            self.settings = sql
+            return self
         if self.fail_first:
             self.fail_first = False
             raise psycopg.OperationalError("server closed the connection")

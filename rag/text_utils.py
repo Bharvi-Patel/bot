@@ -38,6 +38,7 @@ def strip_boilerplate(t):
 # ---------- 5.3 chunking: split on headings, 250-450 tokens, ~40 token overlap, breadcrumb prefix ----------
 TOK = 4                       # chars per token (rough)
 MAX_C, MIN_C, OVERLAP_C = 450 * TOK, 250 * TOK, 40 * TOK
+TOPIC_MIN_C = 150             # a chunk shorter than this keeps absorbing the next topic instead of standing alone
 
 def sections(text):
     out, h2, h3, buf = [], "", "", []
@@ -75,15 +76,20 @@ def split_long(body):
 def chunk_text(title, text):
     """Pack consecutive heading sections up to MAX_C so chunks land in the 250-450 token band; a section bigger than
     MAX_C is split by paragraph with overlap. Breadcrumb = page > first heading in the chunk."""
-    units = []                                              # (breadcrumb, heading_line_for_body, body)
+    units = []                                              # (breadcrumb, heading_line_for_body, body, h2)
     for h2, h3, body in sections(text):
         crumb = " > ".join(x for x in (title, h2, h3) if x)
         for piece in (split_long(body) if len(body) > MAX_C else [body]):
-            units.append((crumb, (h3 or h2), piece))
-    chunks, cur_crumb, cur = [], None, ""
-    for crumb, head, body in units:
-        if cur and len(cur) + len(body) + len(head) + 4 > MAX_C and len(cur) >= MIN_C // 2:
+            units.append((crumb, (h3 or h2), piece, h2))
+    chunks, cur_crumb, cur, cur_h2 = [], None, "", None
+    for crumb, head, body, h2 in units:
+        # A new top-level topic (h2) starts its own chunk once the current one has real text: packing "Delivery
+        # Service", "Returns & Exchanges" and "Deposits & Fees" into one chunk blurred its embedding so that none of
+        # those questions matched it well (the policy search then called it only loosely related).
+        new_topic = bool(h2) and h2 != cur_h2 and len(cur) >= TOPIC_MIN_C
+        if cur and (new_topic or (len(cur) + len(body) + len(head) + 4 > MAX_C and len(cur) >= MIN_C // 2)):
             chunks.append((cur_crumb, cur)); cur_crumb, cur = None, ""
+        cur_h2 = h2
         if not cur:
             cur_crumb, cur = crumb, body
         else:

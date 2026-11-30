@@ -84,10 +84,22 @@ def list_categories(args: dict[str, Any], client: ApiClient | None = None, ctx=N
         }
 
     if keyword:
+        from bot.synonyms import alternatives
         from bot.tools.search_products import _stem          # 'beds' and 'bed' are the same word here
-        needle = keyword.lower()
-        word = _stem(needle)
-        hits = [r for r in rows if needle in (r["title"] or "").lower() or word in (r["title"] or "").lower()]
+
+        def find(text: str) -> tuple[str, list[dict]]:
+            n = text.lower()
+            w = _stem(n)
+            return w, [r for r in rows if n in (r["title"] or "").lower() or w in (r["title"] or "").lower()]
+
+        word, hits = find(keyword)
+        matched_instead = None
+        if not hits:                                     # the shopper's word is not the catalog's: "cushion" -> Pillows
+            for alt in alternatives(keyword):
+                alt_word, alt_hits = find(alt)
+                if alt_hits:
+                    word, hits, matched_instead = alt_word, alt_hits, alt
+                    break
 
         def rank(r: dict) -> tuple:
             """Categories whose title has the keyword as a whole word (Beds, Bed Pillows) come before ones that merely
@@ -103,6 +115,11 @@ def list_categories(args: dict[str, Any], client: ApiClient | None = None, ctx=N
         if len(hits) > MAX_MATCHES:
             result["total_matches"] = len(hits)
             result["note"] = f"Showing the best {MAX_MATCHES} of {len(hits)} matches. Use a more specific word to narrow it."
+        if matched_instead:
+            result["matched_instead"] = matched_instead
+            result["note"] = (f"No category is called {keyword}; the store files them as {matched_instead}. Use the best match "
+                              f"below (the most specific one that fits) and tell the customer by its name, for example "
+                              f"'we carry those as {result['matches'][0]['title']}'. Do not say we don't carry {keyword}.")
         return result
 
     if parent_slug:

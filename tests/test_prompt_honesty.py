@@ -76,7 +76,7 @@ def test_top_level_category_listing_tells_the_model_to_name_the_categories():
 
 
 def test_cancel_rule_forbids_inventing_order_details():
-    assert "do not state any order details (total, items, dates, status) unless get_order_status returned them in this turn" in g.SYSTEM_PROMPT
+    assert "Do not state any order details (total, items, dates, status) unless get_order_status returned them in this turn" in g.SYSTEM_PROMPT
 
 
 def test_order_change_requests_get_the_fixed_reply_but_policy_and_status_questions_do_not():
@@ -90,15 +90,39 @@ def test_order_change_requests_get_the_fixed_reply_but_policy_and_status_questio
     assert "can't cancel" in g.ORDER_CHANGE_REPLY and "contact" in g.ORDER_CHANGE_REPLY
 
 
-def test_router_answers_cancel_requests_without_calling_the_model():
+def test_cancel_requests_reach_the_model_so_it_can_apply_the_store_policy():
     from bot import router
 
-    class Boom:
+    class Called(Exception):
+        pass
+
+    class Model:
         def generate(self, *_a, **_k):
-            raise AssertionError("the model must not be called")
-    out = router._answer("can I cancel order 102500001? my email is a@b.com", Boom())
-    assert out["blocked"] == "order_change_request" and out["tools_used"] == []
-    assert "can't cancel" in out["reply"]
+            raise Called
+    try:
+        router._answer("can I cancel order 102500001?", Model())
+    except Called:
+        return
+    except Exception:
+        pass
+    # _answer may catch model errors itself; what matters is that it no longer answers with the old fixed reply
+    out = router._answer("can I cancel order 102500001?", Model())
+    assert out.get("blocked") != "order_change_request"
+
+
+def test_order_problem_rules_apply_the_policy_instead_of_only_giving_contact_details():
+    assert "Order problems:" in g.SYSTEM_PROMPT and "help the way a store employee would" in g.SYSTEM_PROMPT
+    assert "never with contact details alone" in g.SYSTEM_PROMPT
+
+
+def test_replies_claiming_an_order_action_are_blocked():
+    from bot.reply_check import check_reply
+    for bad in ["I've cancelled your order.", "I will process a refund for you.", "Your replacement has been arranged."]:
+        assert check_reply(bad, []) == (False, "action_claim"), bad
+    for ok in ["I can't cancel orders myself, but the store's terms say a 30% restocking fee applies.",
+               "I'm sorry the sofa arrived damaged. Damage must be reported within 24 hours."]:
+        ok_, reason = check_reply(ok, [{"text": "30% restocking fee"}])
+        assert reason != "action_claim", ok
 
 
 def test_order_notes_tell_the_model_to_answer_before_giving_contact_details():

@@ -1,3 +1,4 @@
+from bot.guardrails import SYSTEM_PROMPT
 """One server, several stores: every chat runs with its own store's settings and nothing is shared between stores."""
 import json
 
@@ -108,7 +109,9 @@ def test_without_a_config_folder_the_south_jackson_development_settings_apply(mo
     monkeypatch.delenv("BOT_STORE_CONFIG_DIR", raising=False)
     llm = RecordingLLM("Hello.")
     router.answer("hello there", llm, ctx=ChatContext(store_uuid="anything-1"))
-    assert llm.systems == [None]                       # the default prompt is used as it always was
+    from bot.follow_ups import FOLLOW_UP_RULE
+    from bot.sources import SOURCE_RULE
+    assert llm.systems == [SYSTEM_PROMPT + SOURCE_RULE + FOLLOW_UP_RULE]   # the default prompt as it always was, plus the chat-only chips rule
 
 
 def test_contact_details_are_cached_per_store(monkeypatch):
@@ -138,9 +141,14 @@ def test_contact_cache_expires(monkeypatch):
     assert len(seen) == 2
 
 
-def test_a_failed_contact_lookup_is_not_cached(monkeypatch):
-    monkeypatch.setitem(g.TOOLS, "get_store_info", lambda a, ctx=None: {"error": "down"})
-    assert g.store_contact_text("a-1") == "" and "a-1" not in g._CONTACT_BY_STORE
+def test_a_failed_contact_lookup_is_retried_after_a_minute_not_on_every_message(monkeypatch):
+    import time
+    calls = []
+    monkeypatch.setattr(g, "_CONTACT_BY_STORE", {})
+    monkeypatch.setitem(g.TOOLS, "get_store_info", lambda a, ctx=None: calls.append(1) or {"error": "down"})
+    assert g.store_contact_text("a-1") == "" and g.store_contact_text("a-1") == "" and len(calls) == 1
+    when, text = g._CONTACT_BY_STORE["a-1"]
+    assert text == "" and g.CONTACT_TTL - (time.monotonic() - when) <= g.CONTACT_FAILED_TTL + 1
 
 
 def test_known_brands_are_per_store_and_never_mix(monkeypatch):
@@ -156,11 +164,18 @@ def test_known_brands_are_per_store_and_never_mix(monkeypatch):
     assert router.known_brands("a-1") == [{"slug": "brand-of-a-1", "name": "Brand a-1"}]
 
 
-def test_a_failed_brand_lookup_returns_nothing_and_is_not_cached(monkeypatch):
+def test_a_failed_brand_lookup_returns_nothing_and_is_retried_after_a_minute(monkeypatch):
+    import time
+    calls = []
+
     def boom(ctx=None):
+        calls.append(1)
         raise api_client.ApiError("down")
+    monkeypatch.setattr(router, "_BRANDS_BY_STORE", {})
     monkeypatch.setattr(api_client, "get_client", boom)
-    assert router.known_brands("a-1") == [] and "a-1" not in router._BRANDS_BY_STORE
+    assert router.known_brands("a-1") == [] and router.known_brands("a-1") == [] and len(calls) == 1
+    when, brands = router._BRANDS_BY_STORE["a-1"]
+    assert brands == [] and router.BRANDS_TTL - (time.monotonic() - when) <= router.BRANDS_FAILED_TTL + 1
 
 
 def test_the_rendered_prompt_is_reused_for_the_same_settings():

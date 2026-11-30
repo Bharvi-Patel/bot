@@ -14,7 +14,7 @@ import json
 import os
 
 from bot.guardrails import SYSTEM_PROMPT
-from bot.llm_base import LLMTurn, ToolCall
+from bot.llm_base import LLMTurn, ToolCall, llm_max_retries, llm_timeout
 from bot.tool_schemas import TOOL_DECLARATIONS
 
 DEFAULT_MODEL = "openai/gpt-oss-120b"
@@ -45,7 +45,8 @@ class GroqChat:
         key = api_key or os.environ.get("GROQ_API_KEY")
         if not key:
             raise RuntimeError("GROQ_API_KEY is not set (add it to .env)")
-        self._client = Groq(api_key=key, max_retries=4)          # the SDK backs off on 429 using Groq's retry-after
+        # The SDK backs off on 429 using Groq's retry-after. Bounded so one call can never outlast mw's 30 s chat timeout.
+        self._client = Groq(api_key=key, max_retries=llm_max_retries(), timeout=llm_timeout())
 
     def ensure_model(self) -> None:
         """Fail fast, before any question is sent, if this key cannot use the chosen model (no tokens are spent).

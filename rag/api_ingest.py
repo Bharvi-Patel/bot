@@ -1,6 +1,6 @@
 """Per-store ingest of policy-index text from the storefront API (no SQL dump, no database).
 
-    python rag/api_ingest.py <store uuid> [--types faq]   ->  writes chunks.jsonl for that store
+    python rag/api_ingest.py <store uuid> [--types faq]   ->  writes chunks_<store uuid>.jsonl for that store
     python rag/sync.py <store uuid> --types faq           ->  syncs those rows into the RAG database
 
 Only the types whose API response shape has been seen are supported. Today that is FAQs (GET /faqs/global) and
@@ -203,6 +203,57 @@ def blog_rows(client, skipped: list | None = None, warnings: list | None = None)
     return rows
 
 
+_LD_JSON = re.compile(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", re.S | re.I)
+
+
+def faqs_in_html(raw_html: str) -> list[tuple[str, str]]:
+    """(question, answer) pairs from schema.org FAQPage blocks (<script type="application/ld+json">) in a page's HTML.
+    Stores put their real FAQs in a page-builder section of the Home page with this markup (South Jackson: 8 questions),
+    not in the FAQ list the API serves, so the page ingest alone never saw them."""
+    import html as html_lib
+    out: list[tuple[str, str]] = []
+    for block in _LD_JSON.findall(raw_html or ""):
+        try:
+            data = json.loads(html_lib.unescape(block))
+        except ValueError:
+            continue
+        items = data if isinstance(data, list) else data.get("@graph", [data]) if isinstance(data, dict) else []
+        for item in items:
+            if not isinstance(item, dict) or item.get("@type") != "FAQPage":
+                continue
+            for q in item.get("mainEntity") or []:
+                if not isinstance(q, dict):
+                    continue
+                question = str(q.get("name") or "").strip()
+                answer = (q.get("acceptedAnswer") or {}).get("text") if isinstance(q.get("acceptedAnswer"), dict) else None
+                answer = re.sub(r"<[^>]+>", " ", str(answer or ""))
+                answer = re.sub(r"\s+", " ", html_lib.unescape(answer)).strip()
+                if question and answer:
+                    out.append((question[:300], answer[:3000]))
+    return out
+
+
+def structured_faq_rows(client, skipped: list | None = None) -> list[dict]:
+    """FAQ rows from FAQPage markup on every live page (whatever its slug), one row per question. Linked to that page."""
+    skipped = skipped if skipped is not None else []
+    rows: list[dict] = []
+    for entry in client.store_pages():
+        slug = entry.get("slug")
+        if not slug or entry.get("status") != 1:
+            continue
+        try:
+            page = client.page(slug)
+        except Exception as exc:                     # one unreadable page must not stop the ingest
+            skipped.append((slug, f"could not read it for FAQ markup: {exc}"))
+            continue
+        if page["deleted"] or page["status"] != 1:
+            continue
+        url = "/" if slug in ("home-page", "home", "homepage") else f"/{slug}"
+        for i, (question, answer) in enumerate(faqs_in_html(page["html"]), start=1):
+            rows.append(_row("faq", f"{slug}#faq-{i}", question, question, answer, url) | {"updated_at": page["updated_at"]})
+    return rows
+
+
 def ingest(client, types=DEFAULT_TYPES, overrides: dict[str, str] | None = None, skipped: list | None = None,
            warnings: list | None = None) -> list[dict]:
     bad = [t for t in types if t not in SUPPORTED_TYPES]
@@ -211,6 +262,7 @@ def ingest(client, types=DEFAULT_TYPES, overrides: dict[str, str] | None = None,
     rows: list[dict] = []
     if "faq" in types:
         rows += faq_rows(client)
+        rows += structured_faq_rows(client, skipped)
     if "page" in types:
         rows += page_rows(client, overrides, skipped, warnings)
     if "blog" in types:
@@ -222,7 +274,7 @@ def main(argv: list[str] | None = None) -> None:
     import argparse
     from bot.api_client import ApiConfig, ApiClient
     from bot.store_config import valid_store_id
-    ap = argparse.ArgumentParser(description="Write chunks.jsonl for one store from its storefront API.")
+    ap = argparse.ArgumentParser(description="Write chunks_<store uuid>.jsonl for one store from its storefront API.")
     ap.add_argument("store_uuid")
     ap.add_argument("--types", default=",".join(DEFAULT_TYPES), help="comma list; supported: " + ",".join(SUPPORTED_TYPES) + " (default: " + ",".join(DEFAULT_TYPES) + ")")
     ap.add_argument("--page-type", action="append", default=[], metavar="SLUG=TYPE",
@@ -243,7 +295,7 @@ def main(argv: list[str] | None = None) -> None:
         rows = ingest(ApiClient(ApiConfig.from_env(args.store_uuid)), types, overrides, skipped, warnings)
     except ValueError as exc:
         ap.error(str(exc))
-    with open("chunks.jsonl", "w", encoding="utf8") as fh:
+    with open(f"chunks_{args.store_uuid}.jsonl", "w", encoding="utf8") as fh:   # per store: overlapping ingests never mix
         for r in rows:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     print(f"wrote {len(rows)} chunks for store {args.store_uuid} ({', '.join(types)})")

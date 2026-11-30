@@ -1,6 +1,6 @@
-"""5.7 nightly sync: read chunks.jsonl, upsert only rows whose content_hash changed, delete rows whose source is gone
+"""5.7 nightly sync: read chunks_<store uuid>.jsonl, upsert only rows whose content_hash changed, delete rows whose source is gone
 or went to status 0, log added/changed/removed. Uses only the 5.3 columns. Identity of a chunk = (source_key, content_hash).
-Run api_ingest.py first (it writes chunks.jsonl from the store's API). Plug your existing embedding function into embed()."""
+Run api_ingest.py first (it writes chunks_<store uuid>.jsonl from the store's API). Plug your existing embedding function into embed()."""
 import json, os, psycopg                      # pip install "psycopg[binary]" pgvector
 try:
     from pgvector.psycopg import register_vector
@@ -34,9 +34,12 @@ def main():
         types = argv[i + 1].split(",") if i + 1 < len(argv) else []
         argv = argv[:i] + argv[i + 2:]
     if len(argv) != 1 or not valid_store_id(argv[0]) or not types or any(t not in POLICY_TYPES for t in types):
-        sys.exit("usage: python rag/sync.py <store uuid> [--types faq,blog,...]   (syncs chunks.jsonl into that store's rows only)")
+        sys.exit("usage: python rag/sync.py <store uuid> [--types faq,blog,...]   (syncs chunks_<store uuid>.jsonl into that store's rows only)")
     store = argv[0]
-    rows = rows_for_types([json.loads(l) for l in open("chunks.jsonl")], types)
+    if register_vector is None:
+        sys.exit("pgvector is not installed: pip install -r requirements.txt")
+    with open(f"chunks_{store}.jsonl", encoding="utf-8") as fh:            # written by api_ingest.py for this store
+        rows = rows_for_types([json.loads(l) for l in fh], types)
     with psycopg.connect(os.environ["RAG_DB_URL"]) as con:
         register_vector(con)
         have = {(k, h) for k, h in con.execute(
