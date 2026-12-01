@@ -53,3 +53,21 @@ def test_the_router_returns_chips_and_keeps_them_out_of_the_reply():
 def test_a_blocked_reply_has_no_chips():
     out = router.answer("price?", _Model("It is $12,345.\nNext questions: Do you offer financing?"))
     assert out["blocked"] and "follow_ups" not in out
+
+
+def test_questions_that_ask_the_customer_are_dropped():
+    asks_customer = ["What shape (round, rectangular, square) do you prefer?", "Do you need a matching bench or chairs?",
+                     "Would you like a table with a leaf for extra seating?", "What size dining table do you need?",
+                     "Do you prefer a specific material or finish?", "What's your budget?", "Are you looking for a sectional?",
+                     "How many people do you want to seat?", "What color would you like?"]
+    from_customer = ["Do you have round dining tables?", "Is there a matching bench?", "Do you offer financing?",
+                     "What are your store hours?", "Do you deliver to Memphis?", "Would this fit a small room?",
+                     "Do any tables have an extension leaf?", "What is your return policy?"]
+    for q in asks_customer:
+        assert split_follow_ups(f"Answer.\nNext questions: {q}")[1] == [], q
+    for q in from_customer:
+        assert split_follow_ups(f"Answer.\nNext questions: {q}")[1] == [q], q
+
+
+def test_the_rule_says_whose_voice_the_chips_are_in():
+    assert "never ask the customer" in FOLLOW_UP_RULE

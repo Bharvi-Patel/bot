@@ -283,7 +283,9 @@ The chat model ends its answer with a line `Next questions: q1 | q2 | q3` (the r
 prompt never has it). `bot/follow_ups.py` takes that line off the reply before the reply check, so neither the shown text
 nor the saved history contains it. Each question is kept only if it is under 70 characters, has no price, link, phone or
 email, is not something the bot must refuse (discounts, stock checks, cancelling or changing an order), is not the
-customer's own question again, and passes the same reply check. At most 3 are returned as `follow_ups`; a blocked reply
+customer's own question again, does not ask the shopper something ("What shape do you prefer?", "Would you like…?",
+"What's your budget?": chips are questions the shopper asks the store), and passes the same reply check. At most 3 are
+returned as `follow_ups`; a blocked reply
 has none. No extra model call is made. `mw` passes them on, and `ChatWidget.vue` shows them as buttons under the latest
 reply; clicking one sends it as the next message.
 
@@ -469,7 +471,12 @@ There is no central event store or dashboard yet.
 - One worker only: rate limits, the busy gate and webhook repeat detection are kept in memory.
 - A background thread loads the embedding model (~30 s) and opens the RAG database connection, so the first policy
   question does not wait (Ringg gives a tool 30 s). `/health` answers immediately. `BOT_PRELOAD=0` turns it off.
-- The model client is created on the first chat.
+- The model client is created on the first chat. It logs which provider and model it uses and whether a backup is set
+  (`llm chain: groq -> gemini:gemini-2.5-flash`, or `llm: groq … (no backup provider: SJ_LLM_FALLBACK is not set)`).
+- **Backup provider** (`bot/llm_fallback.py`, `SJ_LLM_FALLBACK`): when the model answers 429 (rate limit) or 5xx, or cannot
+  be reached, the same call goes to the next provider in the list. A provider that returned 429 is skipped for
+  `SJ_LLM_FALLBACK_COOLDOWN` seconds (default 60) or its `Retry-After`. Other errors (bad request, wrong key) and timeouts
+  do not switch. With a backup set, the main provider's SDK does not sleep and retry on 429.
 
 | Item | Value | Setting |
 |---|---|---|
@@ -484,7 +491,8 @@ There is no central event store or dashboard yet.
 | Request body | 16 KB (`/chat`), 1 MB (webhook) | `BOT_MAX_BODY_BYTES` |
 | Voice tool reply | ≤ 3,500 characters | `MAX_VOICE_RESULT_CHARS` |
 | Policy search | similarity cutoff 0.55, top 6, "weak" below 0.65 | `SJ_RAG_CUTOFF` |
-| Model provider limit | Groq key: 8,000 tokens/min; one call ≈ 3,650 tokens before the conversation | provider plan |
+| Model provider limit | Groq key: 8,000 tokens/min; one call ≈ 3,650 tokens before the conversation, a real turn ~6,000 | provider plan |
+| Rate-limited provider skipped | 60 s (or its `Retry-After`, ≤ 5 min) | `SJ_LLM_FALLBACK_COOLDOWN` |
 
 ---
 
@@ -499,7 +507,8 @@ There is no central event store or dashboard yet.
 | Bot down or too slow for mw's timeout | "The shopping assistant isn't available right now..." | Ringg reports the tool failed and continues |
 | Store API unreachable | the tool returns "...not available right now. Do not guess..."; the bot says so and gives the store's contact details | same, spoken |
 | RAG database unreachable | "policy search is unavailable right now"; same handling | same |
-| Model error / no answer | "Sorry, I can't answer that reliably. Please contact the store directly." | — (Ringg's model) |
+| Model rate-limited (429) or down, backup set | answered by the next provider; the customer sees no difference | — (Ringg's model) |
+| Model error / no answer (or every provider failed) | "Sorry, I can't answer that reliably. Please contact the store directly." | — (Ringg's model) |
 | Reply fails the check and cannot be repaired | same fallback; the reason is logged | — |
 | Order question, not logged in | "Please log in to your account..." | orders are never available by voice |
 
@@ -517,6 +526,7 @@ Names only; values live in each service's `.env` and are never committed.
 | `BOT_API_BASE_URL`, `BOT_API_KEY`, `BOT_API_KEY_HEADER`, `BOT_API_TIMEOUT`, `BOT_API_RETRIES` | the store API and how to call it |
 | `RAG_DB_URL`, `SJ_RAG_CUTOFF`, `SJ_RAG_PRODUCT_CUTOFF`, `BOT_PRELOAD` | the RAG database and search settings |
 | `SJ_LLM_PROVIDER`, `SJ_LLM_MODEL`, provider key (`GROQ_API_KEY`, ...) | the model |
+| `SJ_LLM_FALLBACK`, `SJ_LLM_FALLBACK_COOLDOWN` | backup providers used when the model is rate-limited or down (`bot/llm_fallback.py`) |
 | `BOT_RATE_PER_CLIENT`, `BOT_RATE_PER_STORE`, `BOT_MAX_CONCURRENT`, `BOT_MAX_BODY_BYTES` | limits |
 | `BOT_EVENTS_DIR`, `BOT_EVENTS_RETENTION_DAYS`, `BOT_REVIEW_LOG`, `BOT_LOG_CUSTOMER_TEXT` | events and logs |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `SJ_TRACING` | optional tracing |

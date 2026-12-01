@@ -24,6 +24,10 @@ FOLLOW_UP_RULE = (
     "the natural next step: other sizes or colors, matching pieces, similar products, financing, delivery, warranty, returns, "
     "store hours. Only suggest questions your tools can answer. Never suggest discounts, coupons, deals, price matching, "
     "stock checks, or cancelling or changing an order, and never put a price, link, phone number or email in them. "
+    "They are buttons the CUSTOMER presses to ask YOU, so never ask the customer about their needs or taste: "
+    "not \"What shape do you prefer?\" but \"Do you have round dining tables?\"; not \"Do you need a matching bench?\" "
+    "but \"Is there a matching bench?\"; not \"Would you like a table with a leaf?\" but \"Do any tables have an "
+    "extension leaf?\". "
     "Leave the line out when you refused the request or could not answer it."
 )
 
@@ -32,6 +36,15 @@ _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _NOT_ANSWERABLE = re.compile(
     r"\b(?:discount\w*|coupon\w*|promo\w*|deals?|sales?\s+(?:going|right\s+now|today)|price[\s-]*match\w*|in\s+stock|stock|"
     r"cancel\w*|change\s+my\s+order|modify|refund\s+my|track\w*|where\s+is\s+my)\b", re.I)
+# The bot asking the shopper ("What shape do you prefer?", "Would you like ...?", "What's your budget?") instead of a question
+# the shopper would ask the store. "Do you have / offer / deliver ...?" are the shopper's own words and stay.
+_ASKS_THE_CUSTOMER = re.compile(
+    r"\b(?:do|did|would|will|are|were)\s+you\s+(?:prefer|need|want|like|plan|mean|have\s+in\s+mind|looking|interested|"
+    r"shopping|thinking|furnishing|considering|leaning)\b|"
+    r"\byou(?:'d|\s+would)\s+(?:like|prefer)\b|"
+    r"\b(?:your|you'?re)\s+(?:budget|price\s+range|room|space|style|taste|preference\w*|needs?|home|decor|"
+    r"(?:living|dining|bed)\s*room|measurements?)\b|"
+    r"\bhow\s+(?:many|much|big|large|long|wide)\b[^?]*\bdo\s+you\b", re.I)
 _UNSAFE = re.compile(r"\$|https?://|www\.|@|\b\d{3}[\s.-]?\d{3}[\s.-]?\d{4}\b|\d{4,}")
 
 
@@ -41,7 +54,7 @@ def _clean(q: str) -> str:
 
 
 def _ok(q: str, asked: str) -> bool:
-    if not (6 <= len(q) <= MAX_CHARS) or _UNSAFE.search(q) or _NOT_ANSWERABLE.search(q):
+    if not (6 <= len(q) <= MAX_CHARS) or _UNSAFE.search(q) or _NOT_ANSWERABLE.search(q)             or _ASKS_THE_CUSTOMER.search(q):
         return False
     return q.rstrip("?.! ").lower() != asked.rstrip("?.! ").lower()
 

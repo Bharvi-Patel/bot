@@ -89,6 +89,11 @@ SJ_LLM_MODEL=<a current small OpenAI model>
 # SJ_LLM_PROVIDER=groq
 # GROQ_API_KEY=<key>
 # SJ_LLM_MODEL=openai/gpt-oss-20b
+# Backups, tried in order when the main provider is rate-limited (429) or down (5xx). Each needs its own key.
+# provider or provider:model; SJ_LLM_MODEL does not apply to them. A 429'd provider is skipped for the cooldown.
+# SJ_LLM_FALLBACK=gemini,groq:llama-3.3-70b-versatile
+# GEMINI_API_KEY=<key>
+# SJ_LLM_FALLBACK_COOLDOWN=60
 
 # Time limits (defaults shown). mw gives up after 30 s, Ringg gives a tool 30 s.
 # SJ_LLM_TIMEOUT=20          one model call

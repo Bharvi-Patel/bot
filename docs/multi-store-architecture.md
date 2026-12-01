@@ -336,6 +336,11 @@ Uploads from the back office go to `{vendor or store cdn_folder}/images/{type}/o
 - one store's API cache: `GET /clear-cache` with the store's UUID, or `php artisan tenant:cache-clear <uuid>` (api).
 - the back office can also clear mw's `front_store_<uuid>:*` keys in mw's Redis (`api/app/Http/Controllers/Admin/StoreFlagsController.php:163-202`).
 
+> Locally the per-domain step is skipped for `localhost` / `127.0.0.1` (`mw/bootstrap/app.php`), so `CACHE_PREFIX` does
+> **not** follow `VITE_STORE`. After switching `VITE_STORE` to another store, clear mw's cache (or change `CACHE_PREFIX`
+> too) and restart Vite, or the site keeps showing the previous store for up to an hour. The browser code also reads
+> `VITE_STORE` at build time (`resources/js/services/api.js`), so each change needs a Vite restart or a rebuild.
+
 > Watch out: `mw`'s `store_data` cache also stores a **failed** lookup. If MySQL or the API was down, the store's header
 > stays empty for up to an hour until the cache is cleared.
 
